@@ -1,0 +1,520 @@
+// ============================================================
+// Watch Ledger — app.js
+// Data comes from MCU_DATA (data.js). No backend: state lives in
+// localStorage, optionally mirrored to a private GitHub Gist so it
+// follows you between devices.
+// ============================================================
+
+const STORAGE_KEY = "watchLedger.watched.v1";
+const SYNC_KEY = "watchLedger.sync.v1"; // { token, gistId }
+const GIST_FILENAME = "watch-ledger-state.json";
+
+const CHECK_ICON = `<svg viewBox="0 0 16 16" fill="none"><path d="M3 8.5l3 3 7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const DASH_ICON = `<svg viewBox="0 0 16 16" fill="none"><path d="M4 8h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+const CHEVRON_ICON = `<svg viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+// ---------- state ----------
+let watched = loadWatched();          // Set of ids
+let expanded = new Set();             // card ids currently expanded
+let filters = { search: "", types: new Set(), phases: new Set(), hideWatched: false };
+let syncTimer = null;
+let syncDirty = false;
+
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+function episodeKey(card, ep) { return `${card.id}::${ep.id}`; }
+
+function formatDate(iso) {
+  if (!iso) return "TBA";
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${MONTHS[m - 1]} ${d}, ${y}`;
+}
+
+function formatShortDate(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${MONTHS[m - 1]} ${d}`;
+}
+
+function renderMarkdown(text) {
+  if (!text) return "";
+  return escapeHtml(text).replace(/\*([^*]+)\*/g, "<strong>$1</strong>");
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+// ---------- local persistence ----------
+function loadWatched() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? new Set(JSON.parse(raw)) : new Set();
+  } catch { return new Set(); }
+}
+
+function saveWatchedLocal() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify([...watched]));
+}
+
+function loadSyncConfig() {
+  try {
+    const raw = localStorage.getItem(SYNC_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+function saveSyncConfig(cfg) {
+  localStorage.setItem(SYNC_KEY, JSON.stringify(cfg));
+}
+
+// ---------- card helpers ----------
+function cardWatchState(card) {
+  if (!card.episodes) {
+    return watched.has(card.id) ? "full" : "none";
+  }
+  const total = card.episodes.length;
+  const done = card.episodes.filter((ep) => watched.has(episodeKey(card, ep))).length;
+  if (done === 0) return "none";
+  if (done === total) return "full";
+  return "partial";
+}
+
+function cardCounts(card) {
+  if (!card.episodes) return { done: watched.has(card.id) ? 1 : 0, total: 1 };
+  const total = card.episodes.length;
+  const done = card.episodes.filter((ep) => watched.has(episodeKey(card, ep))).length;
+  return { done, total };
+}
+
+function toggleCard(card) {
+  const state = cardWatchState(card);
+  if (!card.episodes) {
+    watched.has(card.id) ? watched.delete(card.id) : watched.add(card.id);
+  } else {
+    const markAll = state !== "full"; // if none or partial -> mark all; if full -> clear all
+    card.episodes.forEach((ep) => {
+      const key = episodeKey(card, ep);
+      markAll ? watched.add(key) : watched.delete(key);
+    });
+  }
+  onWatchedChange();
+}
+
+function toggleEpisode(card, ep) {
+  const key = episodeKey(card, ep);
+  watched.has(key) ? watched.delete(key) : watched.add(key);
+  onWatchedChange();
+}
+
+function onWatchedChange() {
+  saveWatchedLocal();
+  renderProgress();
+  renderTimeline();
+  scheduleSync();
+}
+
+// ---------- filtering ----------
+function matchesFilters(card) {
+  if (filters.types.size && !filters.types.has(card.type)) return false;
+  if (filters.phases.size && !filters.phases.has(card.phase)) return false;
+  if (filters.hideWatched && cardWatchState(card) === "full") return false;
+  if (filters.search) {
+    const q = filters.search.toLowerCase();
+    const hitTitle = card.show.toLowerCase().includes(q);
+    const hitEpisode = card.episodes && card.episodes.some((ep) => (ep.title || "").toLowerCase().includes(q));
+    if (!hitTitle && !hitEpisode) return false;
+  }
+  return true;
+}
+
+// ---------- rendering ----------
+function renderChips() {
+  const types = [...new Set(MCU_DATA.map((c) => c.type))];
+  const phases = ["Phase 1","Phase 2","Phase 3","Phase 4","Phase 5","Phase 6","None"].filter(p => MCU_DATA.some(c => c.phase === p));
+
+  const typeWrap = document.getElementById("typeChips");
+  typeWrap.innerHTML = "";
+  types.forEach((t) => {
+    const chip = document.createElement("button");
+    chip.className = "chip" + (filters.types.has(t) ? " is-active" : "");
+    chip.textContent = t;
+    chip.onclick = () => {
+      filters.types.has(t) ? filters.types.delete(t) : filters.types.add(t);
+      renderChips();
+      renderTimeline();
+    };
+    typeWrap.appendChild(chip);
+  });
+
+  const phaseWrap = document.getElementById("phaseChips");
+  phaseWrap.innerHTML = "";
+  phases.forEach((p) => {
+    const chip = document.createElement("button");
+    chip.className = "chip" + (filters.phases.has(p) ? " is-active" : "");
+    chip.textContent = p;
+    chip.onclick = () => {
+      filters.phases.has(p) ? filters.phases.delete(p) : filters.phases.add(p);
+      renderChips();
+      renderTimeline();
+    };
+    phaseWrap.appendChild(chip);
+  });
+}
+
+function renderProgress() {
+  let done = 0, total = 0;
+  MCU_DATA.forEach((card) => {
+    const c = cardCounts(card);
+    done += c.done;
+    total += c.total;
+  });
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  document.getElementById("ringOverall").style.setProperty("--pct", pct);
+  document.getElementById("ringLabel").textContent = pct + "%";
+  document.getElementById("progressCount").textContent = `${done} / ${total}`;
+}
+
+function renderTimeline() {
+  const root = document.getElementById("timeline");
+  const visible = MCU_DATA.filter(matchesFilters);
+
+  if (!visible.length) {
+    root.innerHTML = `<div class="empty-state">Nothing matches these filters. Try clearing a few.</div>`;
+    return;
+  }
+
+  let html = "";
+  let lastYear = null;
+
+  visible.forEach((card) => {
+    const year = card.sortDate ? card.sortDate.slice(0, 4) : "TBA";
+    if (year !== lastYear) {
+      html += `<div class="year-marker">${year}</div>`;
+      lastYear = year;
+    }
+    html += renderCard(card);
+  });
+
+  root.innerHTML = html;
+  attachHandlers(visible);
+}
+
+function renderCard(card) {
+  const state = cardWatchState(card);
+  const isOpen = expanded.has(card.id);
+  const { done, total } = cardCounts(card);
+  const isSeries = !!card.episodes;
+
+  const checkClass = state === "full" ? "is-checked" : state === "partial" ? "is-indeterminate" : "";
+  const checkIcon = state === "full" ? CHECK_ICON : state === "partial" ? DASH_ICON : "";
+  const cardStateClass = state === "full" ? "is-fully-watched" : state === "partial" ? "is-partial" : "";
+
+  const dateStr = card.episodes
+    ? (total ? `${done}/${total} episodes` : "")
+    : formatDate(card.sortDate);
+
+  let notesHtml = "";
+  if (card.notes) {
+    notesHtml = `<div class="entry-note">${renderMarkdown(card.notes)}</div>`;
+  }
+
+  let episodesHtml = "";
+  if (isSeries && isOpen) {
+    episodesHtml = `<div class="episodes">` + card.episodes.map((ep) => {
+      const key = episodeKey(card, ep);
+      const checked = watched.has(key);
+      return `
+        <div class="episode-row ${checked ? "is-checked" : ""}" data-card="${card.id}" data-ep="${ep.id}">
+          <span class="episode-num">${ep.num}</span>
+          <button class="episode-check ${checked ? "is-checked" : ""}" data-action="toggle-episode" data-card="${card.id}" data-ep="${ep.id}" aria-label="Mark episode watched">
+            ${checked ? CHECK_ICON : ""}
+          </button>
+          <span class="episode-title">${escapeHtml(ep.title || "Untitled")}</span>
+          <span class="episode-date">${formatShortDate(ep.date)}</span>
+        </div>`;
+    }).join("") + `</div>`;
+  }
+
+  // For films/one-shots the round icon marks watched directly.
+  // For series it expands/collapses the episode list instead — checking
+  // individual episodes is the primary action, so the icon shouldn't
+  // silently bulk-toggle everything.
+  const checkAction = isSeries ? "toggle-expand" : "toggle-card";
+  const checkAriaLabel = isSeries ? "Expand episodes" : "Mark watched";
+
+  const expandBtn = isSeries
+    ? `<button class="entry-expand ${isOpen ? "is-open" : ""}" data-action="toggle-expand" data-card="${card.id}" aria-label="Expand episodes">${CHEVRON_ICON}</button>`
+    : "";
+
+  const markAllLink = isSeries
+    ? `<button class="entry-markall" data-action="toggle-card" data-card="${card.id}">${state === "full" ? "Clear all" : "Mark all watched"}</button>`
+    : "";
+
+  return `
+    <div class="entry ${cardStateClass}" data-card-id="${card.id}">
+      <div class="entry-row">
+        <button class="entry-check ${checkClass}" data-action="${checkAction}" data-card="${card.id}" aria-label="${checkAriaLabel}">${checkIcon}</button>
+        <div class="entry-main">
+          <div class="entry-title-row">
+            <span class="entry-title">${escapeHtml(card.show)}</span>
+            ${card.season ? `<span class="entry-season">Season ${card.season}</span>` : ""}
+          </div>
+          <div class="entry-meta">
+            <span class="tag">${card.type}</span>
+            ${card.phase !== "None" ? `<span class="tag">${card.phase}</span>` : ""}
+            <span class="entry-date">${dateStr}</span>
+            ${markAllLink}
+          </div>
+        </div>
+        ${card.episodes ? `<span class="entry-progress">${done}/${total}</span>` : ""}
+        ${expandBtn}
+      </div>
+      ${notesHtml}
+      ${episodesHtml}
+    </div>`;
+}
+
+function attachHandlers(visible) {
+  document.querySelectorAll('[data-action="toggle-card"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const card = MCU_DATA.find((c) => c.id === btn.dataset.card);
+      toggleCard(card);
+    });
+  });
+  document.querySelectorAll('[data-action="toggle-episode"]').forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const card = MCU_DATA.find((c) => c.id === btn.dataset.card);
+      const ep = card.episodes.find((x) => x.id === btn.dataset.ep);
+      toggleEpisode(card, ep);
+    });
+  });
+  document.querySelectorAll('[data-action="toggle-expand"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.card;
+      expanded.has(id) ? expanded.delete(id) : expanded.add(id);
+      renderTimeline();
+    });
+  });
+}
+
+// ---------- filter controls ----------
+document.getElementById("search").addEventListener("input", (e) => {
+  filters.search = e.target.value.trim();
+  renderTimeline();
+});
+
+document.getElementById("hideWatched").addEventListener("change", (e) => {
+  filters.hideWatched = e.target.checked;
+  renderTimeline();
+});
+
+document.getElementById("resetFilters").addEventListener("click", () => {
+  filters = { search: "", types: new Set(), phases: new Set(), hideWatched: false };
+  document.getElementById("search").value = "";
+  document.getElementById("hideWatched").checked = false;
+  renderChips();
+  renderTimeline();
+});
+
+// ============================================================
+// GitHub Gist sync
+// ============================================================
+const syncModal = document.getElementById("syncModal");
+const syncDot = document.getElementById("syncDot");
+const syncStatus = document.getElementById("syncStatus");
+const toastEl = document.getElementById("toast");
+
+function showToast(msg, ms = 2500) {
+  toastEl.textContent = msg;
+  toastEl.hidden = false;
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { toastEl.hidden = true; }, ms);
+}
+
+function setSyncStatus(msg, kind) {
+  syncStatus.textContent = msg;
+  syncStatus.className = "modal-status" + (kind ? ` is-${kind}` : "");
+}
+
+function updateSyncDot() {
+  const cfg = loadSyncConfig();
+  syncDot.className = "sync-dot" + (cfg && cfg.token && cfg.gistId ? " is-linked" : "");
+}
+
+document.getElementById("openSync").addEventListener("click", () => {
+  const cfg = loadSyncConfig() || {};
+  document.getElementById("tokenInput").value = cfg.token || "";
+  document.getElementById("gistIdInput").value = cfg.gistId || "";
+  setSyncStatus(cfg && cfg.gistId ? "Linked to a Gist on this device." : "Not linked yet.");
+  syncModal.hidden = false;
+});
+
+document.getElementById("closeSync").addEventListener("click", () => { syncModal.hidden = true; });
+syncModal.addEventListener("click", (e) => { if (e.target === syncModal) syncModal.hidden = true; });
+
+document.getElementById("disconnectSync").addEventListener("click", () => {
+  localStorage.removeItem(SYNC_KEY);
+  document.getElementById("tokenInput").value = "";
+  document.getElementById("gistIdInput").value = "";
+  setSyncStatus("Disconnected. Your progress stays on this device only.");
+  updateSyncDot();
+});
+
+document.getElementById("saveSync").addEventListener("click", async () => {
+  const token = document.getElementById("tokenInput").value.trim();
+  let gistId = document.getElementById("gistIdInput").value.trim();
+
+  if (!token) {
+    setSyncStatus("Paste a GitHub token first.", "error");
+    return;
+  }
+
+  setSyncStatus("Connecting…");
+  try {
+    if (!gistId) {
+      gistId = await createGist(token);
+      document.getElementById("gistIdInput").value = gistId;
+      saveSyncConfig({ token, gistId });
+      setSyncStatus(`Created a new Gist (${gistId}). Use this same ID on your other device.`, "success");
+      await pushToGist(token, gistId);
+    } else {
+      saveSyncConfig({ token, gistId });
+      const remote = await pullFromGist(token, gistId);
+      if (remote) {
+        mergeRemote(remote);
+        setSyncStatus("Synced — pulled your latest progress.", "success");
+      } else {
+        await pushToGist(token, gistId);
+        setSyncStatus("Synced — pushed this device's progress.", "success");
+      }
+    }
+    updateSyncDot();
+    renderProgress();
+    renderTimeline();
+  } catch (err) {
+    console.error(err);
+    setSyncStatus(err.message || "Couldn't connect. Check your token and Gist ID.", "error");
+    syncDot.className = "sync-dot is-error";
+  }
+});
+
+async function createGist(token) {
+  const res = await fetch("https://api.github.com/gists", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Accept": "application/vnd.github+json",
+    },
+    body: JSON.stringify({
+      description: "Watch Ledger — MCU tracker progress",
+      public: false,
+      files: {
+        [GIST_FILENAME]: { content: JSON.stringify({ watched: [...watched], updatedAt: Date.now() }, null, 2) },
+      },
+    }),
+  });
+  if (!res.ok) throw new Error(`Couldn't create Gist (${res.status}). Check the token's Gist permission.`);
+  const data = await res.json();
+  return data.id;
+}
+
+async function pushToGist(token, gistId) {
+  const res = await fetch(`https://api.github.com/gists/${gistId}`, {
+    method: "PATCH",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Accept": "application/vnd.github+json",
+    },
+    body: JSON.stringify({
+      files: {
+        [GIST_FILENAME]: { content: JSON.stringify({ watched: [...watched], updatedAt: Date.now() }, null, 2) },
+      },
+    }),
+  });
+  if (!res.ok) throw new Error(`Couldn't save to Gist (${res.status}).`);
+}
+
+async function pullFromGist(token, gistId) {
+  const res = await fetch(`https://api.github.com/gists/${gistId}`, {
+    headers: { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json" },
+  });
+  if (!res.ok) throw new Error(`Couldn't reach that Gist (${res.status}). Check the ID.`);
+  const data = await res.json();
+  const file = data.files && data.files[GIST_FILENAME];
+  if (!file) return null;
+  try { return JSON.parse(file.content); } catch { return null; }
+}
+
+function mergeRemote(remote) {
+  // Remote is treated as source of truth on manual link/pull.
+  watched = new Set(remote.watched || []);
+  saveWatchedLocal();
+}
+
+function scheduleSync() {
+  const cfg = loadSyncConfig();
+  if (!cfg || !cfg.token || !cfg.gistId) return;
+  syncDirty = true;
+  clearTimeout(syncTimer);
+  syncDot.className = "sync-dot"; // syncing / neutral
+  syncTimer = setTimeout(async () => {
+    try {
+      await pushToGist(cfg.token, cfg.gistId);
+      syncDirty = false;
+      syncDot.className = "sync-dot is-linked";
+    } catch (err) {
+      console.error(err);
+      syncDot.className = "sync-dot is-error";
+      showToast("Sync failed — will retry on your next change.");
+    }
+  }, 1500);
+}
+
+// Safety net: if the tab is hidden (switched app, closing) with unsaved
+// changes, push immediately with a keepalive request instead of waiting
+// for the debounce timer.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "hidden" || !syncDirty) return;
+  const cfg = loadSyncConfig();
+  if (!cfg || !cfg.token || !cfg.gistId) return;
+  clearTimeout(syncTimer);
+  fetch(`https://api.github.com/gists/${cfg.gistId}`, {
+    method: "PATCH",
+    keepalive: true,
+    headers: { "Authorization": `Bearer ${cfg.token}`, "Accept": "application/vnd.github+json" },
+    body: JSON.stringify({
+      files: { [GIST_FILENAME]: { content: JSON.stringify({ watched: [...watched], updatedAt: Date.now() }) } },
+    }),
+  }).catch(() => {});
+  syncDirty = false;
+});
+
+async function autoPullOnLoad() {
+  const cfg = loadSyncConfig();
+  updateSyncDot();
+  if (!cfg || !cfg.token || !cfg.gistId) return;
+  try {
+    const remote = await pullFromGist(cfg.token, cfg.gistId);
+    if (remote) {
+      // Simple rule: remote wins on load, since that's the whole point of syncing on open.
+      mergeRemote(remote);
+      renderProgress();
+      renderTimeline();
+      showToast("Synced with your other device.");
+    }
+    syncDot.className = "sync-dot is-linked";
+  } catch (err) {
+    console.error(err);
+    syncDot.className = "sync-dot is-error";
+  }
+}
+
+// ---------- init ----------
+renderChips();
+renderProgress();
+renderTimeline();
+autoPullOnLoad();

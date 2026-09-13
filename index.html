@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Watch Ledger — MCU Tracker</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ===== Header ===== -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">WL</span>
+      <div class="brand-text">
+        <h1>Watch Ledger</h1>
+        <p>Marvel Cinematic Universe, in order</p>
+      </div>
+    </div>
+
+    <div class="topbar-progress">
+      <div class="ring" id="ringOverall" style="--pct:0">
+        <span id="ringLabel">0%</span>
+      </div>
+      <div class="topbar-progress-text">
+        <strong id="progressCount">0 / 0</strong>
+        <span>entries watched</span>
+      </div>
+    </div>
+
+    <button class="btn-icon" id="openSync" title="Sync settings" aria-label="Sync settings">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="0" fill="none"/><path d="M17.5 10.5a5.5 5.5 0 1 0-10.9 1.2A4 4 0 0 0 8 19h9a3.5 3.5 0 0 0 .5-6.96Z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="syncDot" class="sync-dot" aria-hidden="true"></span>
+    </button>
+  </header>
+
+  <div class="layout">
+
+    <!-- ===== Filters ===== -->
+    <aside class="filters">
+      <div class="filter-block">
+        <label class="filter-label" for="search">Find</label>
+        <input type="search" id="search" placeholder="Search a title…" autocomplete="off">
+      </div>
+
+      <div class="filter-block">
+        <span class="filter-label">Type</span>
+        <div class="chips" id="typeChips"></div>
+      </div>
+
+      <div class="filter-block">
+        <span class="filter-label">Phase</span>
+        <div class="chips" id="phaseChips"></div>
+      </div>
+
+      <div class="filter-block filter-toggle">
+        <label class="switch">
+          <input type="checkbox" id="hideWatched">
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+          <span class="switch-label">Hide watched</span>
+        </label>
+      </div>
+
+      <button class="btn-ghost" id="resetFilters">Reset filters</button>
+    </aside>
+
+    <!-- ===== Timeline ===== -->
+    <main class="timeline" id="timeline">
+      <!-- rendered by app.js -->
+    </main>
+
+  </div>
+</div>
+
+<!-- ===== Sync modal ===== -->
+<div class="modal-backdrop" id="syncModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="syncTitle">
+    <div class="modal-head">
+      <h2 id="syncTitle">Sync across devices</h2>
+      <button class="btn-icon" id="closeSync" aria-label="Close">
+        <svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div class="modal-body">
+      <p class="modal-copy">
+        Your progress lives in this browser by default. To see it on your phone <em>and</em> laptop, store it in a private
+        <a href="https://gist.github.com" target="_blank" rel="noopener">GitHub Gist</a> — free, and it's your own GitHub account, nothing extra to sign up for.
+      </p>
+
+      <ol class="modal-steps">
+        <li>Go to <a href="https://github.com/settings/tokens?type=beta" target="_blank" rel="noopener">github.com/settings/tokens</a> → <strong>Generate new token (fine-grained)</strong>.</li>
+        <li>Under <strong>Permissions → Account permissions</strong>, set <strong>Gists</strong> to <strong>Read and write</strong>. No repository access needed.</li>
+        <li>Paste the token below. Leave Gist ID empty the first time — one will be created for you.</li>
+        <li>Enter the <em>same</em> token and Gist ID on your other device to link it.</li>
+      </ol>
+
+      <div class="field">
+        <label for="tokenInput">GitHub token</label>
+        <input type="password" id="tokenInput" placeholder="github_pat_…" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <label for="gistIdInput">Gist ID <span class="hint">(leave blank first time)</span></label>
+        <input type="text" id="gistIdInput" placeholder="auto-filled after first sync" autocomplete="off">
+      </div>
+
+      <p class="modal-status" id="syncStatus"></p>
+
+      <div class="modal-actions">
+        <button class="btn-ghost" id="disconnectSync">Disconnect</button>
+        <button class="btn-primary" id="saveSync">Save &amp; sync now</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
