@@ -10,9 +10,12 @@ project's data.
 
 ## Posters
 
-Posters come from TMDB (themoviedb.org). Make a free account, request an API key
-under Settings → API, then click **Set up posters** and paste it. Do this once per
-device. To override one, add `poster: "..."` to that item in `my-data.js`.
+1. Get a free API key from themoviedb.org (Settings → API).
+2. Open `get-posters.html` from this folder on your computer, paste the key, fetch.
+3. Replace `posters.js` with the downloaded file and upload it.
+
+Don't upload `get-posters.html` (it isn't needed on the site). If a poster is
+wrong, delete its line in `posters.js`, or set `poster:` on that item in `my-data.js`.
 
 ## Deploy it
 

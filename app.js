@@ -214,7 +214,6 @@ function renderTimeline() {
     `<h2 class="year-marker">${year}</h2><div class="grid">${cards.map(renderCard).join("")}</div>`
   ).join("");
   attachHandlers(visible);
-  watchPosters();
 }
 
 function renderCard(card) {
@@ -247,7 +246,7 @@ function renderCard(card) {
 
   return `
     <article class="entry ${state === "full" ? "is-fully-watched" : ""} ${isOpen ? "is-open" : ""}">
-      <div class="poster" style="--h:${hue}" data-poster="${card.id}">
+      <div class="poster" style="--h:${hue}">
         <span class="poster-fallback">${title}</span>
         <img alt="" ${src ? `src="${escapeHtml(src)}"` : "hidden"} onerror="this.hidden=true">
         ${soon ? `<span class="soon">Soon</span>` : ""}
@@ -263,77 +262,9 @@ function renderCard(card) {
     </article>`;
 }
 
-// ---------- posters (TMDB) ----------
-const TMDB_KEY_STORE = "watchLedger.tmdbKey";
-const POSTER_STORE = "watchLedger.posters.v1";
-const store = {
-  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
-};
-let posterCache = {};
-try { posterCache = JSON.parse(store.get(POSTER_STORE)) || {}; } catch {}
-let posterObserver = null;
-
-function posterSrc(card) { return card.poster || posterCache[card.id] || ""; }
-
-async function tmdb(path, params = {}) {
-  const key = store.get(TMDB_KEY_STORE);
-  const url = new URL("https://api.themoviedb.org/3/" + path);
-  const options = {};
-  // Long keys are "read access tokens", short ones are classic API keys.
-  if (key.length > 40) options.headers = { Authorization: `Bearer ${key}` };
-  else params.api_key = key;
-  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-  const res = await fetch(url, options);
-  if (!res.ok) throw new Error(res.status);
-  return res.json();
-}
-
-async function findPoster(card) {
-  const kind = card.episodes || card.type.includes("Series") ? "tv" : "movie";
-  const query = card.show.replace(/ \((TV|TV Movie|Serial|MCU|Animated.*)\)$/, "");
-  const year = Number((card.sortDate || "").slice(0, 4));
-  const { results } = await tmdb(`search/${kind}`, { query });
-  const yearOf = (r) => Number((r.release_date || r.first_air_date || "").slice(0, 4));
-  const norm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  // A series' later seasons air years after its first, so only require "not newer".
-  const fits = results.filter((r) => !year || (kind === "tv" && card.season > 1
-    ? yearOf(r) <= year : Math.abs(yearOf(r) - year) <= 1));
-  const hit = fits.find((r) => norm(r.title || r.name) === norm(query)) || fits[0];
-  if (!hit) return "";
-  let path = hit.poster_path;
-  if (kind === "tv" && card.season > 1) {
-    try { path = (await tmdb(`tv/${hit.id}/season/${card.season}`)).poster_path || path; } catch {}
-  }
-  return path ? `https://image.tmdb.org/t/p/w342${path}` : "";
-}
-
-function watchPosters() {
-  if (posterObserver) posterObserver.disconnect();
-  if (!store.get(TMDB_KEY_STORE)) return;
-  posterObserver = new IntersectionObserver((entries) => entries.forEach(async (entry) => {
-    if (!entry.isIntersecting) return;
-    posterObserver.unobserve(entry.target);
-    const card = MCU_DATA.find((c) => c.id === entry.target.dataset.poster);
-    if (card.poster || card.id in posterCache) return;
-    try {
-      posterCache[card.id] = await findPoster(card);
-      store.set(POSTER_STORE, JSON.stringify(posterCache));
-      const img = document.querySelector(`[data-poster="${card.id}"] img`);
-      if (img && posterCache[card.id]) { img.src = posterCache[card.id]; img.hidden = false; }
-    } catch (err) { console.error(err); }
-  }), { rootMargin: "300px" });
-  document.querySelectorAll("[data-poster]").forEach((el) => posterObserver.observe(el));
-}
-
-document.getElementById("posterKey").addEventListener("click", () => {
-  const key = prompt("Paste your TMDB API key to load posters (leave empty to turn them off):", store.get(TMDB_KEY_STORE) || "");
-  if (key === null) return;
-  store.set(TMDB_KEY_STORE, key.trim());
-  posterCache = {};
-  store.set(POSTER_STORE, "{}");
-  renderTimeline();
-});
+// ---------- posters ----------
+// posters.js is generated on your own computer with get-posters.html.
+function posterSrc(card) { return card.poster || (window.POSTERS || {})[card.id] || ""; }
 
 function attachHandlers(visible) {
   document.querySelectorAll('[data-action="toggle-card"]').forEach((btn) => {
