@@ -1,6 +1,6 @@
 // ============================================================
 // Watch Ledger — app.js
-// Data comes from MCU_DATA (data.js). No backend: state lives in
+// Data comes from MY_LIST (my-data.js). No backend: state lives in
 // localStorage, optionally mirrored to a private GitHub Gist so it
 // follows you between devices.
 // ============================================================
@@ -12,6 +12,27 @@ const GIST_FILENAME = "watch-ledger-state.json";
 const CHECK_ICON = `<svg viewBox="0 0 16 16" fill="none"><path d="M3 8.5l3 3 7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const DASH_ICON = `<svg viewBox="0 0 16 16" fill="none"><path d="M4 8h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 const CHEVRON_ICON = `<svg viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+// ---------- data ----------
+// Turns the short, hand-editable MY_LIST into the shape the app uses.
+const MCU_DATA = MY_LIST.map((item) => {
+  let episodes = null;
+  if (Array.isArray(item.episodes)) {
+    episodes = item.episodes.map(([title, date], i) => ({ id: `e${i + 1}`, num: i + 1, title: title === "-" ? `Episode ${i + 1}` : title, date }));
+  } else if (item.episodes) {
+    episodes = Array.from({ length: item.episodes }, (_, i) => ({ id: `e${i + 1}`, num: i + 1, title: `Episode ${i + 1}`, date: null }));
+  }
+  return {
+    id: item.id,
+    show: item.title,
+    season: item.season || null,
+    type: item.type || "Other",
+    phase: item.phase || "Other",
+    sortDate: item.date || (episodes && episodes[0] && episodes[0].date) || null,
+    poster: item.poster || null,
+    episodes,
+  };
+}).sort((a, b) => (a.sortDate || "9999").localeCompare(b.sortDate || "9999"));
 
 // ---------- state ----------
 let watched = loadWatched();          // Set of ids
@@ -34,11 +55,6 @@ function formatShortDate(iso) {
   if (!iso) return "";
   const [y, m, d] = iso.split("-").map(Number);
   return `${MONTHS[m - 1]} ${d}`;
-}
-
-function renderMarkdown(text) {
-  if (!text) return "";
-  return escapeHtml(text).replace(/\*([^*]+)\*/g, "<strong>$1</strong>");
 }
 
 function escapeHtml(s) {
@@ -133,7 +149,8 @@ function matchesFilters(card) {
 // ---------- rendering ----------
 function renderChips() {
   const types = [...new Set(MCU_DATA.map((c) => c.type))];
-  const phases = ["Phase 1","Phase 2","Phase 3","Phase 4","Phase 5","Phase 6","None"].filter(p => MCU_DATA.some(c => c.phase === p));
+  const phases = [...new Set(MCU_DATA.map((c) => c.phase))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
   const typeWrap = document.getElementById("typeChips");
   typeWrap.innerHTML = "";
@@ -186,96 +203,137 @@ function renderTimeline() {
     return;
   }
 
-  let html = "";
-  let lastYear = null;
-
+  const years = new Map();
   visible.forEach((card) => {
     const year = card.sortDate ? card.sortDate.slice(0, 4) : "TBA";
-    if (year !== lastYear) {
-      html += `<div class="year-marker">${year}</div>`;
-      lastYear = year;
-    }
-    html += renderCard(card);
+    if (!years.has(year)) years.set(year, []);
+    years.get(year).push(card);
   });
 
-  root.innerHTML = html;
+  root.innerHTML = [...years].map(([year, cards]) =>
+    `<h2 class="year-marker">${year}</h2><div class="grid">${cards.map(renderCard).join("")}</div>`
+  ).join("");
   attachHandlers(visible);
+  watchPosters();
 }
 
 function renderCard(card) {
   const state = cardWatchState(card);
-  const isOpen = expanded.has(card.id);
-  const { done, total } = cardCounts(card);
   const isSeries = !!card.episodes;
+  const isOpen = isSeries && expanded.has(card.id);
+  const { done, total } = cardCounts(card);
+  const title = escapeHtml(card.show);
+  const d = new Date();
+  const today = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  const soon = !card.sortDate || card.sortDate > today;
+  const src = posterSrc(card);
+  const hue = [...card.show].reduce((n, c) => n + c.charCodeAt(0), 0) % 360;
 
-  const checkClass = state === "full" ? "is-checked" : state === "partial" ? "is-indeterminate" : "";
   const checkIcon = state === "full" ? CHECK_ICON : state === "partial" ? DASH_ICON : "";
-  const cardStateClass = state === "full" ? "is-fully-watched" : state === "partial" ? "is-partial" : "";
+  const checkClass = state === "full" ? "is-checked" : state === "partial" ? "is-indeterminate" : "";
 
-  const dateStr = card.episodes
-    ? (total ? `${done}/${total} episodes` : "")
-    : formatDate(card.sortDate);
-
-  let notesHtml = "";
-  if (card.notes) {
-    notesHtml = `<div class="entry-note">${renderMarkdown(card.notes)}</div>`;
-  }
-
-  let episodesHtml = "";
-  if (isSeries && isOpen) {
-    episodesHtml = `<div class="episodes">` + card.episodes.map((ep) => {
-      const key = episodeKey(card, ep);
-      const checked = watched.has(key);
-      return `
-        <div class="episode-row ${checked ? "is-checked" : ""}" data-card="${card.id}" data-ep="${ep.id}">
+  const episodes = isOpen ? `<div class="episodes">
+      <button class="entry-markall" data-action="toggle-card" data-card="${card.id}">${state === "full" ? "Clear all" : "Mark all watched"}</button>
+      ${card.episodes.map((ep) => {
+        const checked = watched.has(episodeKey(card, ep));
+        return `<div class="episode-row ${checked ? "is-checked" : ""}">
           <span class="episode-num">${ep.num}</span>
-          <button class="episode-check ${checked ? "is-checked" : ""}" data-action="toggle-episode" data-card="${card.id}" data-ep="${ep.id}" aria-label="Mark episode watched">
-            ${checked ? CHECK_ICON : ""}
-          </button>
+          <button class="episode-check ${checked ? "is-checked" : ""}" data-action="toggle-episode" data-card="${card.id}" data-ep="${ep.id}" aria-label="Mark episode ${ep.num} watched">${checked ? CHECK_ICON : ""}</button>
           <span class="episode-title">${escapeHtml(ep.title || "Untitled")}</span>
           <span class="episode-date">${formatShortDate(ep.date)}</span>
         </div>`;
-    }).join("") + `</div>`;
-  }
-
-  // For films/one-shots the round icon marks watched directly.
-  // For series it expands/collapses the episode list instead — checking
-  // individual episodes is the primary action, so the icon shouldn't
-  // silently bulk-toggle everything.
-  const checkAction = isSeries ? "toggle-expand" : "toggle-card";
-  const checkAriaLabel = isSeries ? "Expand episodes" : "Mark watched";
-
-  const expandBtn = isSeries
-    ? `<button class="entry-expand ${isOpen ? "is-open" : ""}" data-action="toggle-expand" data-card="${card.id}" aria-label="Expand episodes">${CHEVRON_ICON}</button>`
-    : "";
-
-  const markAllLink = isSeries
-    ? `<button class="entry-markall" data-action="toggle-card" data-card="${card.id}">${state === "full" ? "Clear all" : "Mark all watched"}</button>`
-    : "";
+      }).join("")}
+    </div>` : "";
 
   return `
-    <div class="entry ${cardStateClass}" data-card-id="${card.id}">
-      <div class="entry-row">
-        <button class="entry-check ${checkClass}" data-action="${checkAction}" data-card="${card.id}" aria-label="${checkAriaLabel}">${checkIcon}</button>
-        <div class="entry-main">
-          <div class="entry-title-row">
-            <span class="entry-title">${escapeHtml(card.show)}</span>
-            ${card.season ? `<span class="entry-season">Season ${card.season}</span>` : ""}
-          </div>
-          <div class="entry-meta">
-            <span class="tag">${card.type}</span>
-            ${card.phase !== "None" ? `<span class="tag">${card.phase}</span>` : ""}
-            <span class="entry-date">${dateStr}</span>
-            ${markAllLink}
-          </div>
-        </div>
-        ${card.episodes ? `<span class="entry-progress">${done}/${total}</span>` : ""}
-        ${expandBtn}
+    <article class="entry ${state === "full" ? "is-fully-watched" : ""} ${isOpen ? "is-open" : ""}">
+      <div class="poster" style="--h:${hue}" data-poster="${card.id}">
+        <span class="poster-fallback">${title}</span>
+        <img alt="" ${src ? `src="${escapeHtml(src)}"` : "hidden"} onerror="this.hidden=true">
+        ${soon ? `<span class="soon">Soon</span>` : ""}
+        <button class="entry-check ${checkClass}" data-action="${isSeries ? "toggle-expand" : "toggle-card"}" data-card="${card.id}" aria-label="${isSeries ? "Show episodes of" : "Mark watched:"} ${title}">${checkIcon}</button>
       </div>
-      ${notesHtml}
-      ${episodesHtml}
-    </div>`;
+      <div class="entry-main">
+        <h3 class="entry-title">${title}${card.season ? ` <span class="entry-season">S${card.season}</span>` : ""}</h3>
+        <div class="entry-date">${formatDate(card.sortDate)}</div>
+        <div class="entry-meta"><span class="tag">${escapeHtml(card.type)}</span><span class="tag tag-phase">${escapeHtml(card.phase)}</span></div>
+        ${isSeries ? `<button class="entry-expand" data-action="toggle-expand" data-card="${card.id}">${done}/${total} episodes ${isOpen ? "▴" : "▾"}</button>` : ""}
+      </div>
+      ${episodes}
+    </article>`;
 }
+
+// ---------- posters (TMDB) ----------
+const TMDB_KEY_STORE = "watchLedger.tmdbKey";
+const POSTER_STORE = "watchLedger.posters.v1";
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+let posterCache = {};
+try { posterCache = JSON.parse(store.get(POSTER_STORE)) || {}; } catch {}
+let posterObserver = null;
+
+function posterSrc(card) { return card.poster || posterCache[card.id] || ""; }
+
+async function tmdb(path, params = {}) {
+  const key = store.get(TMDB_KEY_STORE);
+  const url = new URL("https://api.themoviedb.org/3/" + path);
+  const options = {};
+  // Long keys are "read access tokens", short ones are classic API keys.
+  if (key.length > 40) options.headers = { Authorization: `Bearer ${key}` };
+  else params.api_key = key;
+  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
+  const res = await fetch(url, options);
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+
+async function findPoster(card) {
+  const kind = card.episodes || card.type.includes("Series") ? "tv" : "movie";
+  const query = card.show.replace(/ \((TV|TV Movie|Serial|MCU|Animated.*)\)$/, "");
+  const year = Number((card.sortDate || "").slice(0, 4));
+  const { results } = await tmdb(`search/${kind}`, { query });
+  const yearOf = (r) => Number((r.release_date || r.first_air_date || "").slice(0, 4));
+  const norm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  // A series' later seasons air years after its first, so only require "not newer".
+  const fits = results.filter((r) => !year || (kind === "tv" && card.season > 1
+    ? yearOf(r) <= year : Math.abs(yearOf(r) - year) <= 1));
+  const hit = fits.find((r) => norm(r.title || r.name) === norm(query)) || fits[0];
+  if (!hit) return "";
+  let path = hit.poster_path;
+  if (kind === "tv" && card.season > 1) {
+    try { path = (await tmdb(`tv/${hit.id}/season/${card.season}`)).poster_path || path; } catch {}
+  }
+  return path ? `https://image.tmdb.org/t/p/w342${path}` : "";
+}
+
+function watchPosters() {
+  if (posterObserver) posterObserver.disconnect();
+  if (!store.get(TMDB_KEY_STORE)) return;
+  posterObserver = new IntersectionObserver((entries) => entries.forEach(async (entry) => {
+    if (!entry.isIntersecting) return;
+    posterObserver.unobserve(entry.target);
+    const card = MCU_DATA.find((c) => c.id === entry.target.dataset.poster);
+    if (card.poster || card.id in posterCache) return;
+    try {
+      posterCache[card.id] = await findPoster(card);
+      store.set(POSTER_STORE, JSON.stringify(posterCache));
+      const img = document.querySelector(`[data-poster="${card.id}"] img`);
+      if (img && posterCache[card.id]) { img.src = posterCache[card.id]; img.hidden = false; }
+    } catch (err) { console.error(err); }
+  }), { rootMargin: "300px" });
+  document.querySelectorAll("[data-poster]").forEach((el) => posterObserver.observe(el));
+}
+
+document.getElementById("posterKey").addEventListener("click", () => {
+  const key = prompt("Paste your TMDB API key to load posters (leave empty to turn them off):", store.get(TMDB_KEY_STORE) || "");
+  if (key === null) return;
+  store.set(TMDB_KEY_STORE, key.trim());
+  posterCache = {};
+  store.set(POSTER_STORE, "{}");
+  renderTimeline();
+});
 
 function attachHandlers(visible) {
   document.querySelectorAll('[data-action="toggle-card"]').forEach((btn) => {
@@ -518,3 +576,15 @@ renderChips();
 renderProgress();
 renderTimeline();
 autoPullOnLoad();
+
+// ---------- intro ----------
+(function intro() {
+  const el = document.getElementById("intro");
+  let seen = false;
+  try { seen = sessionStorage.getItem("watchLedger.intro") === "1"; } catch {}
+  if (seen || matchMedia("(prefers-reduced-motion: reduce)").matches) { el.remove(); return; }
+  try { sessionStorage.setItem("watchLedger.intro", "1"); } catch {}
+  const done = () => { el.classList.add("is-done"); setTimeout(() => el.remove(), 500); };
+  el.addEventListener("click", done);
+  setTimeout(done, 2600);
+})();
