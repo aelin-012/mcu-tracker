@@ -812,3 +812,6 @@ body { background:
 .intro { background: #0b1015; }
 .intro-title { font-size: clamp(32px, 8.5vw, 90px); }
 @media (max-width: 480px) { .brand-text h1 { font-size: 18px; letter-spacing: 0; } }
+
+.brand-mark { background: #151d25; border-radius: 10px; width: 46px; height: 46px; }
+@media (max-width: 480px) { .brand-mark { display: none; } }

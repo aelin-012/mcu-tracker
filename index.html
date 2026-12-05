@@ -21,7 +21,10 @@
   <!-- ===== Header ===== -->
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">★</span>
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="30" height="30">
+<g fill="#f1c76a"><circle cx="9" cy="11" r="4"/><circle cx="16" cy="8" r="5"/><circle cx="23" cy="11" r="4"/></g>
+<path d="M6 12h20l-3 17H9z" fill="#a8232b"/><path d="M11 12h3.4l.4 17h-2.300zM17.600 12H21l-1.500 17h-2.300z" fill="#eef2f5"/>
+</svg></span>
       <div class="brand-text">
         <h1>Binge Assemble!</h1>
         <p>The multiverse watch order</p>
@@ -129,6 +132,7 @@
 
 <div class="toast" id="toast" hidden></div>
 
+<script>setTimeout(function(){var i=document.getElementById("intro");if(i)i.remove()},4000)</script>
 <script src="my-data.js"></script>
 <script src="posters.js"></script>
 <script src="app.js"></script>
