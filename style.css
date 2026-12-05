@@ -815,3 +815,12 @@ body { background:
 
 .brand-mark { background: #151d25; border-radius: 10px; width: 46px; height: 46px; }
 @media (max-width: 480px) { .brand-mark { display: none; } }
+
+/* ---------- muted red background ---------- */
+:root { --bg: #2a0c10; --border: #4a3a42; }
+body { background:
+  radial-gradient(900px 500px at 50% -120px, rgba(168,35,43,0.45), transparent 70%),
+  linear-gradient(180deg, #3a1015, #220a0e) fixed,
+  var(--bg); }
+.intro { background: #2a0c10; }
+.filter-label, .btn-ghost, .credit, .empty-state { color: #d5c0c3; }
